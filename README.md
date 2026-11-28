@@ -1,20 +1,23 @@
-# LMS
+# Lms
 
-Minimal paid PDF learning portal MVP. Students can discover courses, pay online, read protected PDF lessons in-browser, and track completion. Administrators manage courses, lessons, pricing, and enrollment information.
+Subscription-based Learning Management System MVP for individual learners.
 
-## Documentation
+## Scope
 
-- [Product Requirements Document](https://akshaykumarbmaifx.atlassian.net/wiki/spaces/LMS/pages/393410)
-- [Architecture Plan](https://akshaykumarbmaifx.atlassian.net/wiki/spaces/LMS/pages/393431)
-- Immutable architecture reference: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+Lms provides learner accounts, a course catalog, subscription-gated video/text lessons, progress tracking, basic quizzes, learner dashboards, administrator content management, recurring monthly/annual billing, transactional notifications, and GDPR-oriented privacy workflows.
 
-## Local start
+## References
+
+- [Approved PRD](https://akshaykumarbmaifx.atlassian.net/wiki/spaces/LMS676/pages/622593)
+- [Architecture Plan](https://akshaykumarbmaifx.atlassian.net/wiki/spaces/LMS676/pages/164039)
+- Immutable implementation reference: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+
+## Development
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+uvicorn app.main:app --reload
+pytest
 ```
 
-The repository contains the initial application skeleton. Implementation should follow `docs/ARCHITECTURE.md` and the approved PRD.
+The repository is a backend foundation. The approved architecture defines the modular monolith boundaries and the future responsive web client, managed services, security, data model, and delivery approach.

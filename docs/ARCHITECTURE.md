@@ -1,227 +1,176 @@
-# LMS Architecture Plan
+# LMS MVP Architecture Plan
 
 **Status:** Approved  
-**Source PRD:** [Minimal Paid PDF Learning Portal — PRD](https://akshaykumarbmaifx.atlassian.net/wiki/spaces/LMS/pages/393410)  
-**Project:** LMS  
-**Architecture scope:** MVP
+**Source PRD:** [Subscription-Based LMS MVP PRD](https://akshaykumarbmaifx.atlassian.net/wiki/spaces/LMS676/pages/622593)  
+**Architecture page:** [LMS MVP Architecture Plan](https://akshaykumarbmaifx.atlassian.net/wiki/spaces/LMS676/pages/164039)  
+**Project:** Lms
 
-## 1. Architecture Summary
+## 1. Scope and architecture principles
 
-LMS is a modular FastAPI monolith for up to 1,000 registered students and 100 concurrent users. It uses server-rendered HTML with Jinja2 and HTMX for a focused, accessible UI, PostgreSQL for transactional data, private S3-compatible object storage for PDF files, Stripe Checkout for one-time payments, and an email provider for account and purchase notifications.
+This plan implements the approved subscription-based LMS MVP for approximately 1,000 registered learners. It supports learner registration and authentication, a public course catalog, paid access controlled by recurring subscriptions, video/text/downloadable lessons, basic multiple-choice quizzes, progress tracking, learner dashboards, administrator course/content management, transactional notifications, and GDPR workflows.
 
-The application is intentionally a monolith for MVP simplicity and operational reliability. Domain boundaries are explicit in the code so services can be extracted later if scale or team structure requires it.
+The system is a modular monolith: one deployable API with explicit domain modules and a separate web UI boundary. This minimizes operational complexity for the MVP while preserving clear seams for future workers or services. The application server never stores card data and does not serve large video files directly.
 
-### Technology stack
+Primary principles:
+- Enforce authorization and course entitlement on the server for every protected operation.
+- Keep payment-provider state synchronized through verified, idempotent webhooks.
+- Prefer managed services for PostgreSQL, Redis, object storage, email, and video delivery.
+- Use UTC timestamps, UUID identifiers, migrations, backups, observability, and reproducible container builds.
+- Minimize personal data and make retention, export, deletion, and consent behavior explicit.
 
-- **Runtime:** Python 3.12
-- **Web/API:** FastAPI, Uvicorn, Starlette
-- **UI:** Jinja2 templates, HTMX, progressive enhancement, PDF.js viewer
-- **Persistence:** PostgreSQL 16, SQLAlchemy 2, Alembic
-- **Validation:** Pydantic v2 and pydantic-settings
-- **Authentication:** Argon2id password hashing, server-side session identifiers in secure HttpOnly cookies, Redis session/rate-limit support
-- **Payments:** Stripe Checkout and signed webhook verification
-- **File storage:** Private S3-compatible bucket using boto3; no public object ACLs or public URLs
-- **Email:** Transactional email provider through a small adapter interface
-- **Testing:** pytest, pytest-asyncio, HTTPX, factory fixtures
-- **Quality:** Ruff, mypy (where applicable), security dependency scanning in CI
-- **Deployment:** Multi-stage Docker image behind a TLS-terminating reverse proxy or managed ingress
+## 2. Technology stack
 
-## 2. Repository and Folder Structure
+### Application
+- Python 3.12.
+- FastAPI with Pydantic v2 for typed HTTP APIs, validation, OpenAPI, and dependency injection.
+- SQLAlchemy 2.x with async PostgreSQL driver (`asyncpg`) and Alembic migrations.
+- PostgreSQL 16 as the system of record.
+- Redis for rate limiting, short-lived cache, distributed locks, and job coordination; no critical data exists only in Redis.
+- Celery/Dramatiq-style worker boundary for email, media processing callbacks, exports, and retries.
+- Argon2id for password hashing; cryptographic random tokens for email verification and password reset.
+- Stripe Checkout/Billing for monthly and annual recurring subscriptions and customer portal access.
+- S3-compatible object storage for thumbnails, downloadable resources, and private uploads.
+- Managed video provider (Mux/Vimeo equivalent) for transcoding and playback; provider signed playback is used.
+- Transactional email provider for verification, reset, billing, cancellation, and access-loss notices.
+
+### Web and delivery
+The production client should be a responsive TypeScript/Next.js web application consuming the versioned FastAPI API. It must provide accessible keyboard navigation, semantic HTML, captions when available, responsive layouts, and clear loading/error states. A CDN and HTTPS reverse proxy sit in front of the web and API containers. The initial repository contains the backend foundation and can add the web client without changing domain boundaries.
+
+### Operations
+- Docker multi-stage images, non-root runtime, and immutable version tags.
+- Managed container runtime, managed PostgreSQL, managed Redis, object storage/CDN, and external payment/video/email providers.
+- Secret manager/environment injection; never commit credentials.
+- Structured JSON logs, error tracking, metrics, health/readiness endpoints, and provider webhook monitoring.
+
+## 3. Repository and folder structure
 
 ```text
 .
 ├── app/
-│   ├── main.py                 # FastAPI app, middleware, startup, routers
-│   ├── core/
-│   │   ├── config.py           # Environment configuration
-│   │   ├── db.py               # Engine, session factory, transaction helpers
-│   │   ├── security.py         # Passwords, sessions, CSRF, authorization
-│   │   └── logging.py          # Structured logging and request correlation
-│   ├── models/                 # SQLAlchemy models and relationships
-│   ├── schemas/                # Pydantic request/response schemas
-│   ├── api/routes/
+│   ├── main.py                 # FastAPI application entry point
+│   ├── core/                   # settings, security, logging, dependencies
+│   ├── api/v1/                 # routers and request/response schemas
 │   │   ├── auth.py
 │   │   ├── catalog.py
-│   │   ├── checkout.py
-│   │   ├── content.py
-│   │   ├── progress.py
+│   │   ├── learning.py
+│   │   ├── billing.py
 │   │   ├── admin.py
-│   │   └── webhooks.py
-│   ├── services/
-│   │   ├── payments.py         # Stripe adapter and reconciliation
-│   │   ├── storage.py          # Private object storage and streaming
-│   │   ├── email.py            # Email provider adapter
-│   │   └── enrollment.py
-│   ├── templates/               # Accessible Jinja2 pages
-│   ├── static/                  # CSS, JS, PDF.js assets
-│   └── dependencies.py          # Current user, admin, DB dependencies
-├── migrations/                  # Alembic configuration and revisions
-├── tests/                       # Unit, integration, authorization, webhook tests
+│   │   └── privacy.py
+│   ├── domain/                 # domain services and policies
+│   │   ├── accounts/
+│   │   ├── catalog/
+│   │   ├── learning/
+│   │   ├── billing/
+│   │   ├── notifications/
+│   │   └── privacy/
+│   ├── db/                     # session, models, repositories, migrations
+│   ├── integrations/           # Stripe, video, storage, email, Redis
+│   └── workers/                # async jobs and retry handlers
+├── alembic/                    # migration scripts and env configuration
+├── tests/                      # unit, API integration, webhook, security tests
 ├── docs/ARCHITECTURE.md
-├── app/main.py
-├── requirements.txt
 ├── Dockerfile
+├── requirements.txt
 └── .github/workflows/ci.yml
 ```
 
-Routes should remain thin: validate input, invoke a domain service, and render/return a response. Business rules belong in services, and authorization must be checked server-side in the service or route dependency rather than relying on UI state.
+Keep API schemas separate from persistence models. Domain services own business rules; routers handle transport concerns. Integrations are behind interfaces so Stripe/video/email providers can be replaced in tests or later.
 
-## 3. Data Model
+## 4. High-level request flows
 
-PostgreSQL is the source of truth for users, catalog, payment state, enrollment, and progress. All tables use UUID primary keys unless a provider-specific external ID is required. Every mutable business table has `created_at` and `updated_at` timestamps stored in UTC.
+### Authentication
+Registration validates email and password, records terms/privacy consent versions, hashes the password with Argon2id, and sends a verification email. Login creates a secure session or short-lived access token plus rotating refresh token. Reset tokens are single-use, hashed at rest, short-lived, and invalidated after use. Logout revokes the session/refresh token. Admin access requires role checks and should support MFA before production launch.
 
-### `users`
+### Course access
+Published course and lesson metadata may be public. Protected lesson bodies, downloads, quiz submission, and progress endpoints call a centralized entitlement policy: the user must be authenticated and have an active/trialing subscription whose effective period includes the request. The API returns a short-lived signed URL or provider token for private video/resource delivery. The application never trusts client-side progress or plan state.
 
-- `id` UUID primary key
-- `email` CITEXT unique, required
-- `password_hash` required (Argon2id)
-- `display_name` required
-- `role` enum: `student`, `admin`
-- `is_active` boolean default true
-- `email_verified_at` nullable timestamp
-- `created_at`, `updated_at`
+### Billing
+The API creates a Stripe Checkout session using server-configured price IDs. Stripe remains the payment authority; the local database stores customer and subscription identifiers plus normalized status. The webhook endpoint verifies the Stripe signature, inserts the provider event using a unique provider-event ID, and applies the event in a database transaction. Repeated events are no-ops. Cancellation updates local effective end dates and entitlement policy. Billing portal links are created server-side.
 
-### `password_reset_tokens`
+### Progress and quizzes
+Lesson completion uses an upsert keyed by user and lesson. Course completion is calculated from published/active lessons and can be cached, but the source of truth is lesson progress. Quiz questions/options are versioned or snapshotted at attempt time so historical scores do not change when an administrator edits a quiz. Answers are graded server-side and attempts are immutable after submission.
 
-- `id` UUID primary key
-- `user_id` foreign key to users, indexed
-- `token_hash` unique
-- `expires_at`, `used_at` nullable
-- `created_at`
+## 5. Database schema
 
-Only a hash of a reset token is stored. Tokens are single-use and short-lived.
+All tables use UUID primary keys unless otherwise noted, `created_at` and `updated_at` in UTC, and foreign keys. Add indexes for all foreign keys and common status/look-up filters. Use transactions around related writes.
 
-### `courses`
+### Identity, consent, and audit
+- `users`: id, email (unique, normalized), password_hash, display_name, role (`learner`/`admin`), is_active, email_verified_at, deleted_at, last_login_at.
+- `sessions`: id, user_id, refresh_token_hash, expires_at, revoked_at, created_ip_hash, user_agent_hash.
+- `consents`: id, user_id, consent_type (`terms`, `privacy`, `marketing`, `cookies`), policy_version, granted, captured_at, source, withdrawn_at.
+- `privacy_requests`: id, user_id, type (`access`/`erasure`), status, requested_at, completed_at, notes.
+- `audit_events`: id, actor_user_id nullable, action, entity_type, entity_id, metadata_redacted, created_at, request_id.
 
-- `id` UUID primary key
-- `slug` unique
-- `title`, `description`, `thumbnail_key` nullable
-- `price_minor` non-negative integer
-- `currency` three-character code
-- `status` enum: `draft`, `published`, `unpublished`
-- `created_by` foreign key to users
-- `created_at`, `updated_at`, `published_at` nullable
+### Catalog and content
+- `courses`: id, slug (unique), title, description, objectives, prerequisites, duration_minutes, thumbnail_key, status (`draft`/`published`), published_at, created_by, updated_by, deleted_at.
+- `lessons`: id, course_id, title, description, position, content_type (`video`/`text`/`mixed`), text_body, video_asset_id nullable, is_published, deleted_at; unique `(course_id, position)`.
+- `resources`: id, lesson_id, object_key, filename, content_type, byte_size, is_public, created_at.
+- `video_assets`: id, lesson_id, provider, provider_asset_id, playback_policy, processing_status, duration_seconds.
+- `course_instructors`: course_id, display_name, bio (creator-owned MVP can still normalize this boundary).
 
-Published catalog queries are indexed by status and updated time.
+### Learning
+- `enrollments`: id, user_id, course_id, source, active, started_at, last_accessed_at; unique `(user_id, course_id)`.
+- `lesson_progress`: id, user_id, lesson_id, completed, completed_at, last_position_seconds, updated_at; unique `(user_id, lesson_id)`.
+- `quizzes`: id, lesson_id, title, pass_score, version, published.
+- `quiz_questions`: id, quiz_id, prompt, position, points, version.
+- `quiz_options`: id, question_id, option_text, position, is_correct (never expose this field to learner responses).
+- `quiz_attempts`: id, user_id, quiz_id, quiz_version, score, passed, submitted_at.
+- `quiz_answers`: id, attempt_id, question_id, selected_option_id, is_correct, points_awarded.
 
-### `lessons`
+### Billing and asynchronous work
+- `subscription_plans`: id, code (`monthly`/`annual`), provider_price_id (unique), display_name, amount_minor, currency, active.
+- `subscriptions`: id, user_id, provider_customer_id, provider_subscription_id (unique), plan_id, status, current_period_start, current_period_end, cancel_at_period_end, canceled_at.
+- `payment_events`: id, provider_event_id (unique), event_type, payload_hash, received_at, processed_at, processing_status, error_message.
+- `outbox_events`: id, event_type, aggregate_type, aggregate_id, payload, occurred_at, published_at, attempts, next_attempt_at.
+- `notification_deliveries`: id, user_id, type, destination, provider_message_id, status, sent_at, failure_reason; unique idempotency key.
 
-- `id` UUID primary key
-- `course_id` foreign key, indexed
-- `title`, `description` nullable
-- `storage_key` unique, required
-- `sort_order` integer
-- `page_count` nullable
-- `is_active` boolean
-- `created_at`, `updated_at`
+Retention and deletion jobs anonymize or remove user data according to the approved retention schedule. Financial/provider records needed for legal obligations are retained with user-identifying fields minimized or anonymized.
 
-Unique `(course_id, sort_order)` prevents ambiguous ordering. Replacements create a new object key and remove the old object only after the database transaction is safe.
+## 6. API surface
 
-### `purchases`
+Prefix APIs with `/api/v1`. Representative endpoints:
+- `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `POST /auth/password-reset`, `POST /auth/verify-email`.
+- `GET /courses`, `GET /courses/{slug}`, `GET /courses/{id}/lessons`.
+- `GET /me/dashboard`, `GET/PUT /me/profile`, `GET/POST /lessons/{id}/progress`.
+- `POST /quizzes/{id}/attempts`, `GET /quizzes/{id}/results`.
+- `POST /billing/checkout`, `GET /billing/subscription`, `POST /billing/portal`, `POST /webhooks/stripe`.
+- `GET/POST/PUT /admin/courses`, `POST/PUT/DELETE /admin/lessons`, quiz/resource management, users and reports.
+- `GET /privacy/export`, `POST /privacy/erasure`.
 
-- `id` UUID primary key
-- `user_id`, `course_id` foreign keys, indexed
-- `stripe_checkout_session_id` unique
-- `stripe_payment_intent_id` unique nullable
-- `amount_minor`, `currency`
-- `status` enum: `pending`, `paid`, `failed`, `refunded`
-- `paid_at`, `refunded_at` nullable
-- `created_at`, `updated_at`
+Use consistent error envelopes, pagination, request IDs, and OpenAPI-generated client contracts. Webhook endpoints are isolated from browser CSRF semantics and protected by provider signature verification.
 
-A unique `(user_id, course_id)` constraint applies to active/paid purchase semantics, with application handling for repurchase after refund if that policy is enabled.
+## 7. Security, privacy, and accessibility
 
-### `enrollments`
+Use HTTPS/TLS everywhere, HSTS, secure/HttpOnly/SameSite cookies where cookie sessions are selected, CSRF tokens for state-changing browser requests, strict CORS allowlists, CSP/security headers, parameterized SQL through SQLAlchemy, output encoding, upload type/size validation, and rate limiting on login/reset/payment/webhook endpoints. Apply RBAC dependencies to every admin route; test horizontal and vertical privilege escalation. Redact tokens, passwords, payment payloads, and sensitive personal data from logs.
 
-- `id` UUID primary key
-- `user_id`, `course_id` foreign keys
-- `purchase_id` unique foreign key
-- `status` enum: `active`, `revoked`
-- `enrolled_at`, `revoked_at` nullable
+Use Stripe-hosted checkout and do not store PAN/CVV. Verify webhook signatures and use idempotency keys for outbound payment operations. Store secrets only in the deployment secret manager. Admin accounts should use MFA and separate operational access.
 
-Unique `(user_id, course_id)` ensures one effective enrollment. Enrollment is created only after verified payment completion.
+Document processors (Stripe, video, email, hosting), lawful bases, retention, cookie categories, and international transfers in the privacy notice. Record policy versions and consent timestamps. Provide authenticated export and deletion-request workflows, with authorization, audit trail, and a manual/legal hold path.
 
-### `lesson_progress`
+Design to WCAG 2.1 AA: semantic controls, visible focus, keyboard operation, sufficient contrast, labels, accessible validation/errors, screen-reader-friendly navigation, captions/transcripts when available, and responsive layouts. Test current Chrome, Safari, Firefox, and Edge on desktop/mobile widths.
 
-- `id` UUID primary key
-- `enrollment_id`, `lesson_id` foreign keys
-- `completed_at` nullable
-- `updated_at`
+## 8. Performance, reliability, and observability
 
-Unique `(enrollment_id, lesson_id)`. Completion percentage is calculated as completed active lessons divided by the course's active lesson count; courses with no lessons show 0%.
+Target approximately 2-second normal page/API responses. Index catalog status/slug and progress/subscription lookups, paginate lists, cache public catalog responses briefly, and use CDN/provider delivery for media. Set timeouts and bounded retries for every external service; show actionable fallback errors.
 
-### `payment_events`
+Run API and worker processes separately so email/export work cannot block requests. Use readiness checks for database/Redis and liveness checks for process health. Use encrypted automated PostgreSQL backups, defined RPO/RTO, and quarterly restore drills. Use rolling/blue-green deployments, migration compatibility, and documented rollback.
 
-- `id` UUID primary key
-- `provider_event_id` unique
-- `event_type`
-- `payload_json` encrypted or access-restricted JSONB
-- `processed_at`, `failed_at`, `created_at`
+Emit structured logs with request ID, actor ID where safe, route, status, duration, and provider event ID. Monitor error rate, latency, login failures, webhook backlog/failures, subscription sync drift, worker queue age, database capacity, backup status, and video/provider failures. Alert on actionable thresholds; never log secrets or raw payment data.
 
-Stripe webhook processing is idempotent: insert the provider event under a unique constraint, then process it in a transaction. Replayed events never duplicate purchases or enrollments.
+## 9. CI/CD and environments
 
-### `email_events` and `audit_logs`
+GitHub Actions on pushes and pull requests runs dependency installation with lock discipline, Ruff formatting/linting, mypy where applicable, pytest unit/API/integration tests, migration checks, dependency vulnerability scan, Docker build, and (on protected main) image vulnerability scan. PostgreSQL and Redis service containers support integration tests. Require review and green CI on main.
 
-`email_events` records recipient, template, provider message ID, status, and timestamps without storing unnecessary message content. `audit_logs` records actor, action, entity type/ID, request ID, and minimal metadata for admin changes, payment reconciliation, and access-sensitive operations.
+Use separate development, staging, and production configurations and databases. Build one immutable image per commit, publish to a registry, deploy to staging automatically from main, run smoke tests, then require an approval gate for production. Run Alembic migrations as a controlled release job before application rollout; migrations must be backward-compatible. Keep secrets and provider credentials environment-specific. Production deployments support fast rollback to the prior image, subject to migration compatibility.
 
-## 4. Main Flows
+The initial required workflow runs pytest on pushes to `main`; it should be expanded to the full quality gates above as the application grows.
 
-### Registration and login
+## 10. Testing strategy and launch checklist
 
-Registration validates email and password policy, normalizes email, hashes with Argon2id, and sends verification email if enabled. Login creates a random server-side session ID, stores session state in Redis, and sets a Secure, HttpOnly, SameSite=Lax cookie. Logout invalidates the session. Password reset links contain one-time random tokens whose hashes are stored in PostgreSQL.
+Unit-test password/token policies, entitlement decisions, progress calculation, quiz grading, consent/deletion rules, and webhook event transitions. Integration-test migrations, repository behavior, authentication, RBAC, catalog visibility, signed media access, checkout initiation, webhook idempotency, and notification outbox retries. Add browser smoke tests for registration, subscription, course resume, quiz submission, cancellation, and admin publishing. Run dependency/container scanning and basic OWASP security tests.
 
-### Catalog and purchase
+Before launch: complete legal/privacy review; configure Stripe products/webhooks and test cards; verify video signing and captions; configure email DNS; enable backups and restore test; configure monitoring/alerts; seed an MFA-protected admin; test GDPR export/deletion; perform accessibility and responsive checks; load-test expected concurrency; verify HTTPS, cookie, CSP, CORS, and rate-limit settings; document incident response, support, retention, and recovery procedures.
 
-Public pages list published courses and show title, description, price, thumbnail, and lesson count. Authenticated users see their purchase state. Checkout creates a pending purchase and a Stripe Checkout Session using server-side price data; client-submitted prices are never trusted. The success page is informational only. Stripe's verified webhook is authoritative for marking a purchase paid and creating the enrollment, after which the student receives confirmation email.
+## 11. Explicit trade-offs and future evolution
 
-### Protected PDF viewing
-
-Lesson access first authenticates the session, verifies an active enrollment for the course, verifies the lesson belongs to the course and is active, and then creates a short-lived (for example, 60 seconds) authorized content token or server-side streaming response. The object storage bucket remains private. Responses use `Content-Type: application/pdf`, `Content-Disposition: inline`, `Cache-Control: private, no-store`, and support byte ranges where practical for prompt viewing. The UI uses a configured PDF.js viewer without a download control. This is deterrence and access control, not DRM: screenshots, browser developer tools, copying, and determined capture cannot be absolutely prevented.
-
-### Progress
-
-Only an enrolled student can mark one of that enrollment's lessons complete. The operation is idempotent and protected against cross-user or cross-course IDs. Course progress is calculated server-side and displayed from active lesson records.
-
-### Administration
-
-Admin routes require an active user with the `admin` role and a fresh authenticated session. Admins can create/edit/publish/unpublish courses, upload/replace/reorder/remove lessons, set prices, and view purchases/enrollments/progress. Destructive actions require explicit confirmation and are recorded in `audit_logs`. Uploaded files are checked for type, size, and PDF signature; filenames supplied by users are never used as storage keys.
-
-## 5. Security and Privacy
-
-- HTTPS is mandatory in every deployed environment; redirect HTTP to HTTPS.
-- Use Secure, HttpOnly, SameSite cookies, session rotation on login, CSRF tokens on browser state-changing requests, and strict CORS (same-origin by default).
-- Use Argon2id with calibrated parameters; never log passwords, reset tokens, payment secrets, or PDF URLs.
-- Verify Stripe webhook signatures and use idempotent event processing.
-- Apply login, reset, checkout, webhook, and content-delivery rate limits using Redis or a compatible managed service.
-- Use parameterized SQL through SQLAlchemy and validate all request data through Pydantic.
-- Store secrets only in deployment secret management/environment injection.
-- Keep PDFs, thumbnails, and generated private assets in non-public buckets with least-privilege IAM.
-- Minimize PII to account, support, and payment-record needs; define retention and deletion procedures appropriate to applicable law.
-- Provide accessible labels, keyboard navigation, readable contrast, focus states, and semantic HTML for WCAG 2.1 AA basics.
-- Record security-relevant admin and payment actions in restricted audit logs.
-
-## 6. Performance, Availability, and Operations
-
-The target is 99.5% monthly uptime, under three seconds for normal main-page loads, and prompt PDF start on broadband. Use indexed catalog and enrollment queries, pagination for admin lists, connection pooling, compressed HTML, and cache public catalog responses carefully. PDFs are delivered by object storage rather than the application database.
-
-Deploy at least two application replicas when the platform permits; the app remains stateless except for PostgreSQL and Redis. Add `/health/live` and `/health/ready` endpoints. Emit structured JSON logs with request IDs and error context, but exclude PII and secrets. Monitor error rate, latency, database saturation, storage failures, payment webhook failures, and email failures.
-
-PostgreSQL uses automated daily backups plus point-in-time recovery where provided. Object storage uses versioning or a retention policy. Restoration must be tested periodically and documented. Database migrations run as a controlled release step before application traffic is shifted; backwards-compatible migrations are preferred.
-
-## 7. CI/CD and Environments
-
-GitHub Actions runs on pushes to `main` and pull requests. CI installs dependencies, runs Ruff, tests, and (when configured) mypy, with PostgreSQL and Redis service containers for integration tests. Dependency and container vulnerability scans should run at least on the default branch and on release builds.
-
-Environments are local, staging, and production. Staging uses separate database, storage bucket, Stripe test keys, and email credentials. Production deployment builds the multi-stage Docker image, scans it, runs migrations, performs health checks, and rolls out without exposing the image's development tooling. Production secrets are never committed. Releases should be tagged and reversible to the prior image, subject to migration compatibility.
-
-## 8. Testing Strategy
-
-- Unit tests for pricing, enrollment rules, progress calculation, authorization helpers, and webhook idempotency.
-- API/integration tests for registration, login/logout, password reset, catalog visibility, payment transitions, admin RBAC, and protected lesson access.
-- Negative authorization tests proving an unpaid user, another student, and an inactive enrollment cannot read a PDF or mutate progress.
-- Storage adapter tests using a local/mock S3-compatible service.
-- Browser smoke tests for catalog, checkout handoff, viewer, completion, and admin publish flow before production releases.
-- Accessibility checks for primary pages and manual keyboard testing.
-
-## 9. Explicit MVP Trade-offs
-
-The solution deliberately avoids microservices, a SPA build pipeline, subscriptions, social login, DRM, and analytics complexity. Stripe handles card data and payment-sensitive operations. Private storage plus server-side authorization meets the PRD's protected-content requirement while clearly acknowledging that absolute prevention of copying, screenshots, or recording is not technically possible.
+A modular monolith is cheaper and easier to operate than microservices at MVP scale. Redis and a worker are used only where asynchronous work improves reliability. Stripe, managed video, and object storage reduce compliance and bandwidth risk at the cost of vendor dependency; provider interfaces and normalized local state preserve replacement options. Search starts with PostgreSQL filtering/full-text search; a dedicated search engine is deferred. Advanced analytics, native apps, marketplaces, forums, certificates, SCORM/xAPI, localization, and offline downloads remain out of scope.
